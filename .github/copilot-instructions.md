@@ -9,3 +9,9 @@ This file contains high-level instructions for GitHub Copilot to follow when gen
 The project documentation will be built during the bootcamp sessions.
 
 - [Project Overview](../docs/project-overview.md) - Overview of the project
+- [Functional Requirements](../docs/functional-requirements.md) - Core functional requirements for the TODO task management application
+
+## Instructions
+
+- Any time a feature is added, modified, or removed, **update [`docs/functional-requirements.md`](../docs/functional-requirements.md)** to keep it in sync with the implementation.
+- Always consult `docs/functional-requirements.md` before generating or modifying code related to task management (create, edit, delete, transfer, sorting).

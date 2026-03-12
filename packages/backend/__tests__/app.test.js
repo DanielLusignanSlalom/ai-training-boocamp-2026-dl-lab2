@@ -1,102 +1,233 @@
 const request = require('supertest');
 const { app, db } = require('../src/app');
 
-// Close the database connection after all tests
 afterAll(() => {
-  if (db) {
-    db.close();
-  }
+  if (db) db.close();
 });
 
-// Test helpers
-const createItem = async (name = 'Temp Item to Delete') => {
-  const response = await request(app)
-    .post('/api/items')
-    .send({ name })
-    .set('Accept', 'application/json');
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
-  expect(response.status).toBe(201);
-  expect(response.body).toHaveProperty('id');
-  return response.body;
+const createUser = async (username = 'user_' + Date.now()) => {
+  const res = await request(app).post('/api/users').send({ username });
+  expect(res.status).toBe(200);
+  return res.body;
 };
 
-describe('API Endpoints', () => {
-  describe('GET /api/items', () => {
-    it('should return all items', async () => {
-      const response = await request(app).get('/api/items');
+const createTask = async (overrides = {}) => {
+  const user = await createUser();
+  const res = await request(app).post('/api/tasks').send({
+    title: 'Test Task',
+    category: 'Work',
+    due_date: '2026-06-01',
+    owner_id: user.id,
+    ...overrides,
+  });
+  expect(res.status).toBe(201);
+  return res.body;
+};
 
-      expect(response.status).toBe(200);
-      expect(Array.isArray(response.body)).toBe(true);
-      expect(response.body.length).toBeGreaterThan(0);
+// ─── Health ───────────────────────────────────────────────────────────────────
 
-      // Check if items have the expected structure
-      const item = response.body[0];
-      expect(item).toHaveProperty('id');
-      expect(item).toHaveProperty('name');
-      expect(item).toHaveProperty('created_at');
-    });
+describe('GET /', () => {
+  it('returns ok status', async () => {
+    const res = await request(app).get('/');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ok');
+  });
+});
+
+// ─── Users ────────────────────────────────────────────────────────────────────
+
+describe('GET /api/users', () => {
+  it('returns an array of users including seeded ones', async () => {
+    const res = await request(app).get('/api/users');
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    expect(res.body.length).toBeGreaterThan(0);
+    expect(res.body[0]).toHaveProperty('id');
+    expect(res.body[0]).toHaveProperty('username');
+  });
+});
+
+describe('POST /api/users', () => {
+  it('registers a new user', async () => {
+    const res = await request(app).post('/api/users').send({ username: 'charlie_' + Date.now() });
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveProperty('id');
+    expect(res.body).toHaveProperty('username');
   });
 
-  describe('POST /api/items', () => {
-    it('should create a new item', async () => {
-      const newItem = { name: 'Test Item' };
-      const response = await request(app)
-        .post('/api/items')
-        .send(newItem)
-        .set('Accept', 'application/json');
-
-      expect(response.status).toBe(201);
-      expect(response.body).toHaveProperty('id');
-      expect(response.body.name).toBe(newItem.name);
-      expect(response.body).toHaveProperty('created_at');
-    });
-
-    it('should return 400 if name is missing', async () => {
-      const response = await request(app)
-        .post('/api/items')
-        .send({})
-        .set('Accept', 'application/json');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toBe('Item name is required');
-    });
-
-    it('should return 400 if name is empty', async () => {
-      const response = await request(app)
-        .post('/api/items')
-        .send({ name: '' })
-        .set('Accept', 'application/json');
-
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error');
-      expect(response.body.error).toBe('Item name is required');
-    });
+  it('returns existing user on re-login', async () => {
+    const tag = Date.now();
+    await request(app).post('/api/users').send({ username: 'repeat_' + tag });
+    const res = await request(app).post('/api/users').send({ username: 'repeat_' + tag });
+    expect(res.status).toBe(200);
+    expect(res.body.username).toBe('repeat_' + tag);
   });
 
-  describe('DELETE /api/items/:id', () => {
-    it('should delete an existing item', async () => {
-      const item = await createItem('Item To Be Deleted');
+  it('normalises username to lowercase', async () => {
+    const tag = Date.now();
+    const res = await request(app).post('/api/users').send({ username: 'Upper_' + tag });
+    expect(res.status).toBe(200);
+    expect(res.body.username).toBe('upper_' + tag);
+  });
 
-      const deleteResponse = await request(app).delete(`/api/items/${item.id}`);
-      expect(deleteResponse.status).toBe(200);
-      expect(deleteResponse.body).toEqual({ message: 'Item deleted successfully', id: item.id });
+  it('returns 400 when username is missing', async () => {
+    const res = await request(app).post('/api/users').send({});
+    expect(res.status).toBe(400);
+    expect(res.body).toHaveProperty('error');
+  });
 
-      const deleteAgain = await request(app).delete(`/api/items/${item.id}`);
-      expect(deleteAgain.status).toBe(404);
-      expect(deleteAgain.body).toHaveProperty('error', 'Item not found');
+  it('returns 400 when username is blank', async () => {
+    const res = await request(app).post('/api/users').send({ username: '   ' });
+    expect(res.status).toBe(400);
+  });
+});
+
+// ─── Tasks — read ─────────────────────────────────────────────────────────────
+
+describe('GET /api/tasks', () => {
+  it('returns tasks for a user', async () => {
+    const task = await createTask();
+    const res = await request(app).get(`/api/tasks?userId=${task.owner_id}`);
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    const found = res.body.find(t => t.id === task.id);
+    expect(found).toBeTruthy();
+    expect(found).toHaveProperty('owner_name');
+    expect(found).toHaveProperty('depend_task_title');
+  });
+
+  it('returns 400 when userId is missing', async () => {
+    const res = await request(app).get('/api/tasks');
+    expect(res.status).toBe(400);
+  });
+});
+
+// ─── Tasks — create ───────────────────────────────────────────────────────────
+
+describe('POST /api/tasks', () => {
+  it('creates a task with all fields', async () => {
+    const user = await createUser();
+    const res = await request(app).post('/api/tasks').send({
+      title: 'Buy groceries',
+      description: 'Milk, eggs, bread',
+      category: 'Personal',
+      due_date: '2026-06-15',
+      owner_id: user.id,
     });
+    expect(res.status).toBe(201);
+    expect(res.body.title).toBe('Buy groceries');
+    expect(res.body.category).toBe('Personal');
+    expect(res.body.done).toBe(0);
+    expect(res.body.owner_name).toBe(user.username);
+  });
 
-    it('should return 404 when item does not exist', async () => {
-      const response = await request(app).delete('/api/items/999999');
-      expect(response.status).toBe(404);
-      expect(response.body).toHaveProperty('error', 'Item not found');
+  it('returns 400 when title is missing', async () => {
+    const user = await createUser();
+    const res = await request(app).post('/api/tasks').send({
+      category: 'Work', due_date: '2026-06-01', owner_id: user.id,
     });
+    expect(res.status).toBe(400);
+  });
 
-    it('should return 400 for invalid id', async () => {
-      const response = await request(app).delete('/api/items/abc');
-      expect(response.status).toBe(400);
-      expect(response.body).toHaveProperty('error', 'Valid item ID is required');
+  it('returns 400 when due_date is missing', async () => {
+    const user = await createUser();
+    const res = await request(app).post('/api/tasks').send({
+      title: 'Task', category: 'Work', owner_id: user.id,
     });
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 400 when owner_id is missing', async () => {
+    const res = await request(app).post('/api/tasks').send({
+      title: 'Task', category: 'Work', due_date: '2026-06-01',
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
+// ─── Tasks — update ───────────────────────────────────────────────────────────
+
+describe('PUT /api/tasks/:id', () => {
+  it('updates title and category', async () => {
+    const task = await createTask();
+    const res = await request(app)
+      .put(`/api/tasks/${task.id}`)
+      .send({ title: 'Updated Title', category: 'Personal' });
+    expect(res.status).toBe(200);
+    expect(res.body.title).toBe('Updated Title');
+    expect(res.body.category).toBe('Personal');
+  });
+
+  it('sets done_date when marking done', async () => {
+    const task = await createTask();
+    const res = await request(app).put(`/api/tasks/${task.id}`).send({ done: true });
+    expect(res.status).toBe(200);
+    expect(res.body.done).toBe(1);
+    expect(res.body.done_date).toBeTruthy();
+  });
+
+  it('clears done_date when marking undone', async () => {
+    const task = await createTask();
+    await request(app).put(`/api/tasks/${task.id}`).send({ done: true });
+    const res = await request(app).put(`/api/tasks/${task.id}`).send({ done: false });
+    expect(res.status).toBe(200);
+    expect(res.body.done).toBe(0);
+    expect(res.body.done_date).toBeNull();
+  });
+
+  it('returns 404 for non-existent task', async () => {
+    const res = await request(app).put('/api/tasks/999999').send({ title: 'X' });
+    expect(res.status).toBe(404);
+  });
+});
+
+// ─── Tasks — delete ───────────────────────────────────────────────────────────
+
+describe('DELETE /api/tasks/:id', () => {
+  it('deletes an existing task', async () => {
+    const task = await createTask();
+    const res = await request(app).delete(`/api/tasks/${task.id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(task.id);
+  });
+
+  it('returns 404 for non-existent task', async () => {
+    const res = await request(app).delete('/api/tasks/999999');
+    expect(res.status).toBe(404);
+  });
+});
+
+// ─── Tasks — transfer ─────────────────────────────────────────────────────────
+
+describe('POST /api/tasks/:id/transfer', () => {
+  it('transfers task to another user', async () => {
+    const user1 = await createUser();
+    const user2 = await createUser();
+    const taskRes = await request(app).post('/api/tasks').send({
+      title: 'Transfer Task', category: 'Work', due_date: '2026-07-01', owner_id: user1.id,
+    });
+    const task = taskRes.body;
+    const res = await request(app)
+      .post(`/api/tasks/${task.id}/transfer`)
+      .send({ toUserId: user2.id });
+    expect(res.status).toBe(200);
+    expect(res.body.toUserId).toBe(user2.id);
+  });
+
+  it('returns 404 when target user does not exist', async () => {
+    const task = await createTask();
+    const res = await request(app)
+      .post(`/api/tasks/${task.id}/transfer`)
+      .send({ toUserId: 999999 });
+    expect(res.status).toBe(404);
+  });
+
+  it('returns 404 when task does not exist', async () => {
+    const res = await request(app)
+      .post('/api/tasks/999999/transfer')
+      .send({ toUserId: 1 });
+    expect(res.status).toBe(404);
   });
 });
